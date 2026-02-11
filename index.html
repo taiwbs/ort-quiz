@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>ORT国試クイズ v5</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+:root {
+  --bg: #0a0a0f;
+  --card: #14141f;
+  --card-border: #1e1e30;
+  --text: #e8e8f0;
+  --text-dim: #8888aa;
+  --accent: #6366f1;
+  --accent-glow: rgba(99,102,241,0.3);
+  --correct: #22c55e;
+  --correct-bg: rgba(34,197,94,0.12);
+  --wrong: #ef4444;
+  --wrong-bg: rgba(239,68,68,0.12);
+  --choice-hover: rgba(99,102,241,0.08);
+  --choice-selected: rgba(99,102,241,0.15);
+  --warning: #f59e0b;
+  --warning-bg: rgba(245,158,11,0.1);
+}
+html, body { 
+  height:100%; 
+  background: var(--bg); 
+  color: var(--text); 
+  font-family: 'Noto Sans JP', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+body::before {
+  content: '';
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background: radial-gradient(ellipse at 20% 0%, rgba(99,102,241,0.06) 0%, transparent 60%),
+              radial-gradient(ellipse at 80% 100%, rgba(168,85,247,0.04) 0%, transparent 60%);
+  pointer-events: none;
+  z-index: 0;
+}
+#root { position: relative; z-index: 1; min-height: 100%; }
+@keyframes bounce { 0%,100%{transform:scale(1)} 50%{transform:scale(1.1)} }
+@keyframes fadeIn { from{opacity:0;transform:translateY(10px)} to{opacity:1;transform:translateY(0)} }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="quiz_app_data_v4.js"></script>
+<script src="quiz_app_data_54.js" onerror="window.QUIZ_DATA_54=[]"></script>
+<script src="quiz_app_data_55.js" onerror="window.QUIZ_DATA_55=[]"></script>
+<script type="text/babel">
+const { useState, useEffect, useCallback, useMemo, useRef } = React;
+
+// ===== LocalStorage helpers =====
+const LS_KEY = 'ort_quiz_v5_wrong';
+function loadWrongIds() {
+  try { return JSON.parse(localStorage.getItem(LS_KEY)) || []; } catch { return []; }
+}
+function saveWrongIds(ids) {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(ids)); } catch {}
+}
+
+// ===== Utility =====
+function getAvailableExams(data) {
+  return [...new Set(data.map(q => q.exam))].sort((a, b) => a - b);
+}
+
+// ===== App Component =====
+function App() {
+  const [data] = useState(() => [
+    ...(window.QUIZ_DATA || []),
+    ...(window.QUIZ_DATA_54 || []),
+    ...(window.QUIZ_DATA_55 || []),
+  ]);
+  const [screen, setScreen] = useState('home');
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [selectedAnswers, setSelectedAnswers] = useState([]);
+  const [answered, setAnswered] = useState(false);
+  const [showResult, setShowResult] = useState(false);
+  const [score, setScore] = useState({ correct: 0, total: 0 });
+  const [quizQueue, setQuizQueue] = useState([]);
+  const [filter, setFilter] = useState({ exam: 'all', session: 'all' });
+  const [imageModal, setImageModal] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [wrongIds, setWrongIds] = useState(loadWrongIds);
+  const [quizMode, setQuizMode] = useState(null);
+
+  const availableExams = useMemo(() => getAvailableExams(data), [data]);
+
+  // Filter questions (exclude scoring-excluded)
+  const filteredData = useMemo(() => {
+    let d = data.filter(q => q.a && q.a.length > 0);
+    if (filter.exam !== 'all') {
+      d = d.filter(q => q.exam === parseInt(filter.exam));
+    }
+    if (filter.session !== 'all') {
+      d = d.filter(q => q.s === filter.session);
+    }
+    return d;
+  }, [data, filter]);
+
+  // Wrong questions for review mode
+  const wrongQuestions = useMemo(() => {
+    return data.filter(q => wrongIds.includes(q.i) && q.a && q.a.length > 0);
+  }, [data, wrongIds]);
+
+  // Start quiz
+  const startQuiz = useCallback((mode) => {
+    let queue;
+    if (mode === 'review') {
+      queue = [...wrongQuestions];
+      for (let i = queue.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [queue[i], queue[j]] = [queue[j], queue[i]];
+      }
+    } else {
+      queue = [...filteredData];
+      if (mode === 'random') {
+        for (let i = queue.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [queue[i], queue[j]] = [queue[j], queue[i]];
+        }
+      }
+    }
+    if (queue.length === 0) return;
+    setQuizQueue(queue);
+    setCurrentIndex(0);
+    setSelectedAnswers([]);
+    setAnswered(false);
+    setShowResult(false);
+    setScore({ correct: 0, total: 0 });
+    setHistory([]);
+    setQuizMode(mode);
+    setScreen('quiz');
+  }, [filteredData, wrongQuestions]);
+
+  const currentQ = quizQueue[currentIndex];
+
+  // Toggle answer selection
+  const toggleAnswer = useCallback((num) => {
+    if (answered) return;
+    setSelectedAnswers(prev => {
+      const n = parseInt(num);
+      if (currentQ?.m) {
+        return prev.includes(n) ? prev.filter(x => x !== n) : [...prev, n];
+      } else {
+        return [n];
+      }
+    });
+  }, [answered, currentQ]);
+
+  // Submit answer
+  const submitAnswer = useCallback(() => {
+    if (selectedAnswers.length === 0) return;
+    setAnswered(true);
+    const correct = currentQ.a;
+    const isCorrect = selectedAnswers.length === correct.length && 
+      selectedAnswers.every(a => correct.includes(a));
+    setScore(prev => ({
+      correct: prev.correct + (isCorrect ? 1 : 0),
+      total: prev.total + 1
+    }));
+    setHistory(prev => [...prev, { q: currentQ, selected: selectedAnswers, isCorrect }]);
+    // Update wrong IDs
+    setWrongIds(prev => {
+      let next;
+      if (isCorrect) {
+        next = prev.filter(id => id !== currentQ.i);
+      } else {
+        next = prev.includes(currentQ.i) ? prev : [...prev, currentQ.i];
+      }
+      saveWrongIds(next);
+      return next;
+    });
+  }, [selectedAnswers, currentQ]);
+
+  // Next question
+  const nextQuestion = useCallback(() => {
+    if (currentIndex + 1 >= quizQueue.length) {
+      setShowResult(true);
+      return;
+    }
+    setCurrentIndex(prev => prev + 1);
+    setSelectedAnswers([]);
+    setAnswered(false);
+  }, [currentIndex, quizQueue.length]);
+
+  // Clear wrong history
+  const clearWrongIds = useCallback(() => {
+    setWrongIds([]);
+    saveWrongIds([]);
+  }, []);
+
+  // ===== Screens =====
+  if (screen === 'home') {
+    return <HomeScreen 
+      filteredCount={filteredData.length}
+      filter={filter} 
+      setFilter={setFilter}
+      startQuiz={startQuiz}
+      totalCount={data.filter(q => q.a && q.a.length > 0).length}
+      availableExams={availableExams}
+      wrongCount={wrongQuestions.length}
+      clearWrongIds={clearWrongIds}
+    />;
+  }
+
+  if (screen === 'quiz' && showResult) {
+    return <ResultScreen 
+      score={score} 
+      history={history}
+      onHome={() => setScreen('home')}
+      onRetry={() => startQuiz(quizMode || 'random')}
+      quizMode={quizMode}
+    />;
+  }
+
+  if (screen === 'quiz' && currentQ) {
+    return <QuizScreen
+      question={currentQ}
+      index={currentIndex}
+      total={quizQueue.length}
+      selectedAnswers={selectedAnswers}
+      answered={answered}
+      score={score}
+      toggleAnswer={toggleAnswer}
+      submitAnswer={submitAnswer}
+      nextQuestion={nextQuestion}
+      imageModal={imageModal}
+      setImageModal={setImageModal}
+      onHome={() => setScreen('home')}
+    />;
+  }
+
+  return <div style={{padding:40,textAlign:'center',color:'var(--text-dim)'}}>読み込み中...</div>;
+}
+
+// ===== Filter Pill =====
+function FilterPill({ active, label, onClick }) {
+  return (
+    <button onClick={onClick}
+      style={{
+        padding: '7px 16px', borderRadius: 24, border: 'none',
+        background: active ? 'var(--accent)' : 'var(--card)',
+        color: active ? '#fff' : 'var(--text-dim)',
+        fontSize: 13, fontWeight: 500, cursor: 'pointer',
+        transition: 'all 0.2s',
+        boxShadow: active ? '0 4px 16px var(--accent-glow)' : 'none',
+        whiteSpace: 'nowrap'
+      }}
+    >{label}</button>
+  );
+}
+
+// ===== Home Screen =====
+function HomeScreen({ filteredCount, filter, setFilter, startQuiz, totalCount, availableExams, wrongCount, clearWrongIds }) {
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
+  return (
+    <div style={{
+      maxWidth: 480, margin: '0 auto', padding: '40px 20px',
+      display: 'flex', flexDirection: 'column', alignItems: 'center', minHeight: '100vh',
+      justifyContent: 'center'
+    }}>
+      <div style={{
+        width: 64, height: 64, borderRadius: 16,
+        background: 'linear-gradient(135deg, #6366f1, #a855f7)',
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        marginBottom: 24, fontSize: 28, boxShadow: '0 8px 32px rgba(99,102,241,0.3)'
+      }}>👁</div>
+      
+      <h1 style={{
+        fontSize: 28, fontWeight: 900, marginBottom: 8,
+        background: 'linear-gradient(135deg, #e8e8f0, #a5b4fc)',
+        WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent'
+      }}>ORT国試クイズ</h1>
+      <p style={{ color: 'var(--text-dim)', marginBottom: 32, fontSize: 14 }}>
+        視能訓練士国家試験　第51〜55回
+      </p>
+
+      {/* Exam filter */}
+      <div style={{ width: '100%', marginBottom: 12 }}>
+        <div style={{ fontSize: 12, color: 'var(--text-dim)', marginBottom: 8, textAlign: 'center' }}>回次</div>
+        <div style={{
+          display: 'flex', gap: 6, justifyContent: 'center', flexWrap: 'wrap'
+        }}>
+          <FilterPill 
+            active={filter.exam === 'all'} 
+            label="すべて"
+            onClick={() => setFilter({...filter, exam: 'all'})}
+          />
+          {availableExams.map(exam => (
+            <FilterPill 
+              key={exam}
+              active={filter.exam === String(exam)} 
+              label={`第${exam}回`}
+              onClick={() => setFilter({...filter, exam: String(exam)})}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* Session filter */}
+      <div style={{ width: '100%', marginBottom: 28 }}>
+        <div style={{ fontSize: 12, color: 'var(--text-dim)', marginBottom: 8, textAlign: 'center' }}>時間帯</div>
+        <div style={{
+          display: 'flex', gap: 6, justifyContent: 'center'
+        }}>
+          {[['all', 'すべて'], ['午前', '午前'], ['午後', '午後']].map(([val, label]) => (
+            <FilterPill 
+              key={val}
+              active={filter.session === val}
+              label={label}
+              onClick={() => setFilter({...filter, session: val})}
+            />
+          ))}
+        </div>
+      </div>
+
+      {/* Question count */}
+      <div style={{
+        background: 'var(--card)', borderRadius: 16, padding: 24,
+        width: '100%', marginBottom: 24, border: '1px solid var(--card-border)',
+        textAlign: 'center'
+      }}>
+        <div style={{ fontSize: 48, fontWeight: 900, color: 'var(--accent)' }}>{filteredCount}</div>
+        <div style={{ color: 'var(--text-dim)', fontSize: 13, marginTop: 4 }}>
+          出題可能な問題数
+          {filteredCount < totalCount && (
+            <span style={{ marginLeft: 4 }}>/ 全{totalCount}問</span>
+          )}
+        </div>
+      </div>
+
+      {/* Start buttons */}
+      <button onClick={() => startQuiz('random')}
+        style={{
+          width: '100%', padding: '16px 24px', borderRadius: 14, border: 'none',
+          background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+          color: '#fff', fontSize: 16, fontWeight: 700, cursor: 'pointer',
+          marginBottom: 12, boxShadow: '0 4px 24px var(--accent-glow)',
+          transition: 'transform 0.15s',
+        }}
+        onMouseDown={e => e.target.style.transform = 'scale(0.97)'}
+        onMouseUp={e => e.target.style.transform = 'scale(1)'}
+      >🎲 ランダム出題</button>
+
+      <button onClick={() => startQuiz('sequential')}
+        style={{
+          width: '100%', padding: '16px 24px', borderRadius: 14,
+          border: '1px solid var(--card-border)', background: 'var(--card)',
+          color: 'var(--text)', fontSize: 16, fontWeight: 500, cursor: 'pointer',
+          marginBottom: 12, transition: 'background 0.2s',
+        }}
+      >📝 順番に解く</button>
+
+      {/* Review mode */}
+      <button onClick={() => wrongCount > 0 && startQuiz('review')}
+        style={{
+          width: '100%', padding: '16px 24px', borderRadius: 14,
+          border: '1px solid ' + (wrongCount > 0 ? 'rgba(239,68,68,0.4)' : 'var(--card-border)'),
+          background: wrongCount > 0 ? 'var(--wrong-bg)' : 'var(--card)',
+          color: wrongCount > 0 ? 'var(--wrong)' : 'var(--text-dim)',
+          fontSize: 16, fontWeight: 500,
+          cursor: wrongCount > 0 ? 'pointer' : 'not-allowed',
+          marginBottom: 8, transition: 'background 0.2s',
+          opacity: wrongCount > 0 ? 1 : 0.5
+        }}
+      >🔄 復習モード（間違えた問題: {wrongCount}問）</button>
+
+      {wrongCount > 0 && (
+        <div style={{ width: '100%', textAlign: 'right', marginBottom: 8 }}>
+          {!showClearConfirm ? (
+            <button onClick={() => setShowClearConfirm(true)}
+              style={{ background:'none', border:'none', color:'var(--text-dim)', fontSize:12, cursor:'pointer' }}
+            >復習リストをクリア</button>
+          ) : (
+            <span style={{ fontSize: 12, color: 'var(--warning)' }}>
+              本当にクリアしますか？ 
+              <button onClick={() => { clearWrongIds(); setShowClearConfirm(false); }}
+                style={{ background:'none', border:'none', color:'var(--wrong)', fontSize:12, cursor:'pointer', fontWeight:600, marginLeft:8 }}
+              >はい</button>
+              <button onClick={() => setShowClearConfirm(false)}
+                style={{ background:'none', border:'none', color:'var(--text-dim)', fontSize:12, cursor:'pointer', marginLeft:8 }}
+              >いいえ</button>
+            </span>
+          )}
+        </div>
+      )}
+
+      <p style={{ marginTop: 24, color: 'var(--text-dim)', fontSize: 12, textAlign: 'center', lineHeight: 1.6 }}>
+        友人間の学習用アプリです。<br/>
+        問題・解答は公表された国試過去問に基づいています。
+      </p>
+    </div>
+  );
+}
+
+// ===== Bessatsu Notice =====
+function BessatsuNotice({ question }) {
+  const refs = question.img_ref || [];
+  const hasImages = question.img && question.img.length > 0;
+  if (refs.length > 0 && !hasImages) {
+    return (
+      <div style={{
+        marginTop: 12, padding: '10px 14px', borderRadius: 10,
+        background: 'var(--warning-bg)',
+        border: '1px solid rgba(245,158,11,0.25)',
+        fontSize: 13, color: 'var(--warning)', lineHeight: 1.6
+      }}>
+        📋 この問題には別冊資料の参照があります：
+        <div style={{ marginTop: 4, fontSize: 12, color: 'var(--text-dim)' }}>
+          {refs.map((r, i) => <div key={i}>・{r}</div>)}
+        </div>
+        <div style={{ marginTop: 4, fontSize: 11, color: 'var(--text-dim)', fontStyle: 'italic' }}>
+          ※ 画像は未収録です
+        </div>
+      </div>
+    );
+  }
+  return null;
+}
+
+// ===== Quiz Screen =====
+function QuizScreen({ question, index, total, selectedAnswers, answered, score,
+  toggleAnswer, submitAnswer, nextQuestion, imageModal, setImageModal, onHome }) {
+  
+  const correct = question.a;
+  const isCorrect = answered && selectedAnswers.length === correct.length && 
+    selectedAnswers.every(a => correct.includes(a));
+  
+  const scrollRef = useRef(null);
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    window.scrollTo(0, 0);
+  }, [index]);
+
+  const examLabel = question.exam ? `第${question.exam}回` : '';
+  const sessionLabel = question.s || '';
+
+  return (
+    <div ref={scrollRef} style={{
+      maxWidth: 600, margin: '0 auto', padding: '16px 16px 100px',
+      minHeight: '100vh'
+    }}>
+      {/* Header */}
+      <div style={{
+        display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+        marginBottom: 16, padding: '8px 0'
+      }}>
+        <button onClick={onHome} style={{
+          background: 'none', border: 'none', color: 'var(--text-dim)',
+          fontSize: 14, cursor: 'pointer', padding: '4px 8px'
+        }}>← 戻る</button>
+        <div style={{ fontSize: 13, color: 'var(--text-dim)' }}>
+          {index + 1} / {total}
+        </div>
+        <div style={{ fontSize: 13, color: 'var(--correct)', fontWeight: 600 }}>
+          {score.correct}/{score.total}
+        </div>
+      </div>
+
+      {/* Progress bar */}
+      <div style={{
+        height: 3, background: 'var(--card-border)', borderRadius: 2, marginBottom: 20, overflow: 'hidden'
+      }}>
+        <div style={{
+          height: '100%', width: `${((index + 1) / total) * 100}%`,
+          background: 'linear-gradient(90deg, #6366f1, #a855f7)',
+          borderRadius: 2, transition: 'width 0.3s ease'
+        }}/>
+      </div>
+
+      {/* Question card */}
+      <div style={{
+        background: 'var(--card)', borderRadius: 16, padding: '24px 20px',
+        border: '1px solid var(--card-border)', marginBottom: 16
+      }}>
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+          marginBottom: 12
+        }}>
+          <span style={{
+            display: 'inline-block', padding: '3px 10px', borderRadius: 6,
+            background: 'rgba(99,102,241,0.12)', color: 'var(--accent)',
+            fontSize: 12, fontWeight: 600
+          }}>
+            {examLabel} {sessionLabel} 問{question.n}
+          </span>
+          {question.m && (
+            <span style={{
+              display: 'inline-block', padding: '3px 10px', borderRadius: 6,
+              background: 'rgba(245,158,11,0.12)', color: '#f59e0b',
+              fontSize: 12, fontWeight: 600
+            }}>
+              ⚡ {question.sc}つ選べ
+            </span>
+          )}
+        </div>
+
+        <div style={{
+          fontSize: 15, lineHeight: 1.8, whiteSpace: 'pre-wrap',
+          letterSpacing: '0.02em'
+        }}>
+          {question.q}
+        </div>
+
+        <BessatsuNotice question={question} />
+
+        {question.img && question.img.length > 0 && (
+          <div style={{ marginTop: 16 }}>
+            <div style={{ fontSize: 12, color: 'var(--text-dim)', marginBottom: 8 }}>
+              📎 別冊資料（タップで拡大）
+              {question.img_ref && question.img_ref.length > 0 && (
+                <span style={{ marginLeft: 6, color: 'var(--accent)', fontSize: 11 }}>
+                  {question.img_ref[0]}
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {question.img.map((src, i) => (
+                <img key={i} src={src}
+                  onClick={() => setImageModal(src)}
+                  style={{
+                    maxWidth: '100%', maxHeight: 300, borderRadius: 8,
+                    cursor: 'pointer', border: '1px solid var(--card-border)',
+                    transition: 'transform 0.2s'
+                  }}
+                  onMouseOver={e => e.target.style.transform = 'scale(1.02)'}
+                  onMouseOut={e => e.target.style.transform = 'scale(1)'}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Choices */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 20 }}>
+        {Object.entries(question.c).map(([num, text]) => {
+          const n = parseInt(num);
+          const isSelected = selectedAnswers.includes(n);
+          const isCorrectChoice = correct.includes(n);
+          
+          let bg = 'var(--card)';
+          let border = '1px solid var(--card-border)';
+          let icon = null;
+          
+          if (answered) {
+            if (isCorrectChoice) {
+              bg = 'var(--correct-bg)';
+              border = '1px solid var(--correct)';
+              icon = '✓';
+            }
+            if (isSelected && !isCorrectChoice) {
+              bg = 'var(--wrong-bg)';
+              border = '1px solid var(--wrong)';
+              icon = '✗';
+            }
+          } else if (isSelected) {
+            bg = 'var(--choice-selected)';
+            border = '1px solid var(--accent)';
+          }
+
+          return (
+            <button key={num} onClick={() => toggleAnswer(num)}
+              style={{
+                display: 'flex', alignItems: 'flex-start', gap: 12,
+                padding: '14px 16px', borderRadius: 12, background: bg,
+                border, cursor: answered ? 'default' : 'pointer',
+                textAlign: 'left', fontSize: 14, color: 'var(--text)',
+                transition: 'all 0.15s', width: '100%', lineHeight: 1.6
+              }}
+            >
+              <span style={{
+                flexShrink: 0, width: 28, height: 28, borderRadius: '50%',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                fontSize: 13, fontWeight: 600,
+                background: answered && isCorrectChoice ? 'var(--correct)' :
+                           answered && isSelected && !isCorrectChoice ? 'var(--wrong)' :
+                           isSelected ? 'var(--accent)' : 'rgba(255,255,255,0.06)',
+                color: (isSelected || (answered && isCorrectChoice)) ? '#fff' : 'var(--text-dim)'
+              }}>
+                {answered && icon ? icon : num}
+              </span>
+              <span style={{ flex: 1, paddingTop: 3 }}>{text}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Action buttons */}
+      <div style={{
+        position: 'fixed', bottom: 0, left: 0, right: 0,
+        padding: '16px 16px', paddingBottom: 'max(16px, env(safe-area-inset-bottom))',
+        background: 'linear-gradient(transparent, var(--bg) 20%)',
+      }}>
+        <div style={{ maxWidth: 600, margin: '0 auto' }}>
+          {!answered ? (
+            <button onClick={submitAnswer}
+              disabled={selectedAnswers.length === 0}
+              style={{
+                width: '100%', padding: '16px', borderRadius: 14, border: 'none',
+                background: selectedAnswers.length === 0 ? 'var(--card)' : 
+                  'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                color: selectedAnswers.length === 0 ? 'var(--text-dim)' : '#fff',
+                fontSize: 16, fontWeight: 700, cursor: selectedAnswers.length === 0 ? 'not-allowed' : 'pointer',
+                boxShadow: selectedAnswers.length > 0 ? '0 4px 24px var(--accent-glow)' : 'none',
+                transition: 'all 0.2s'
+              }}
+            >回答する</button>
+          ) : (
+            <div>
+              <div style={{
+                textAlign: 'center', marginBottom: 12, padding: '10px',
+                borderRadius: 12,
+                background: isCorrect ? 'var(--correct-bg)' : 'var(--wrong-bg)',
+                border: `1px solid ${isCorrect ? 'var(--correct)' : 'var(--wrong)'}`,
+                fontSize: 18, fontWeight: 700,
+                color: isCorrect ? 'var(--correct)' : 'var(--wrong)'
+              }}>
+                {isCorrect ? '🎉 正解！' : `❌ 不正解　正答: ${correct.join(', ')}`}
+              </div>
+              <button onClick={nextQuestion}
+                style={{
+                  width: '100%', padding: '16px', borderRadius: 14, border: 'none',
+                  background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                  color: '#fff', fontSize: 16, fontWeight: 700, cursor: 'pointer',
+                  boxShadow: '0 4px 24px var(--accent-glow)'
+                }}
+              >{index + 1 >= total ? '結果を見る' : '次の問題へ →'}</button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Image modal */}
+      {imageModal && (
+        <div onClick={() => setImageModal(null)} style={{
+          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+          background: 'rgba(0,0,0,0.9)', zIndex: 1000,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          padding: 16, cursor: 'pointer'
+        }}>
+          <img src={imageModal} style={{
+            maxWidth: '100%', maxHeight: '90vh', borderRadius: 8,
+            boxShadow: '0 8px 32px rgba(0,0,0,0.5)'
+          }} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ===== Result Screen =====
+function ResultScreen({ score, history, onHome, onRetry, quizMode }) {
+  const pct = score.total > 0 ? Math.round((score.correct / score.total) * 100) : 0;
+  const [showDetails, setShowDetails] = useState(false);
+  
+  return (
+    <div style={{
+      maxWidth: 480, margin: '0 auto', padding: '40px 20px',
+      display: 'flex', flexDirection: 'column', alignItems: 'center',
+      minHeight: '100vh'
+    }}>
+      <div style={{
+        fontSize: 64, marginBottom: 16,
+        animation: 'bounce 0.6s ease'
+      }}>
+        {pct >= 80 ? '🏆' : pct >= 60 ? '👏' : '💪'}
+      </div>
+      
+      <h2 style={{ fontSize: 24, fontWeight: 900, marginBottom: 8 }}>
+        {pct >= 80 ? '素晴らしい！' : pct >= 60 ? 'よくできました！' : 'もう少し！'}
+      </h2>
+
+      <div style={{
+        background: 'var(--card)', borderRadius: 20, padding: 32,
+        width: '100%', marginTop: 24, marginBottom: 24,
+        border: '1px solid var(--card-border)', textAlign: 'center'
+      }}>
+        <div style={{
+          fontSize: 64, fontWeight: 900,
+          background: pct >= 60 ? 'linear-gradient(135deg, #22c55e, #6366f1)' : 'linear-gradient(135deg, #ef4444, #f59e0b)',
+          WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent'
+        }}>{pct}%</div>
+        <div style={{ color: 'var(--text-dim)', fontSize: 15, marginTop: 8 }}>
+          {score.correct} / {score.total} 問正解
+        </div>
+      </div>
+
+      <button onClick={onRetry} style={{
+        width: '100%', padding: '16px', borderRadius: 14, border: 'none',
+        background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+        color: '#fff', fontSize: 16, fontWeight: 700, cursor: 'pointer',
+        marginBottom: 12, boxShadow: '0 4px 24px var(--accent-glow)'
+      }}>🔄 もう一度{quizMode === 'review' ? '復習' : 'ランダム'}で</button>
+
+      <button onClick={onHome} style={{
+        width: '100%', padding: '16px', borderRadius: 14,
+        border: '1px solid var(--card-border)', background: 'var(--card)',
+        color: 'var(--text)', fontSize: 16, fontWeight: 500, cursor: 'pointer',
+        marginBottom: 24
+      }}>🏠 ホームに戻る</button>
+
+      <button onClick={() => setShowDetails(!showDetails)} style={{
+        background: 'none', border: 'none', color: 'var(--accent)',
+        fontSize: 14, cursor: 'pointer', marginBottom: 16
+      }}>{showDetails ? '▼ 詳細を閉じる' : '▶ 間違えた問題を確認する'}</button>
+
+      {showDetails && (
+        <div style={{ width: '100%' }}>
+          {history.filter(h => !h.isCorrect).map((h, i) => (
+            <div key={i} style={{
+              background: 'var(--card)', borderRadius: 12, padding: 16,
+              marginBottom: 8, border: '1px solid var(--card-border)', fontSize: 13,
+              animation: 'fadeIn 0.3s ease'
+            }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}>
+                <span style={{ color: 'var(--accent)', fontWeight: 600 }}>
+                  第{h.q.exam}回 {h.q.s} 問{h.q.n}
+                </span>
+              </div>
+              <div style={{ lineHeight: 1.6, marginBottom: 8 }}>{h.q.q.substring(0, 100)}...</div>
+              <div style={{ color: 'var(--wrong)', fontSize: 12 }}>
+                あなたの回答: {h.selected.join(', ')}
+              </div>
+              <div style={{ color: 'var(--correct)', fontSize: 12 }}>
+                正答: {h.q.a.join(', ')}
+              </div>
+            </div>
+          ))}
+          {history.filter(h => !h.isCorrect).length === 0 && (
+            <div style={{ textAlign: 'center', color: 'var(--text-dim)', padding: 20 }}>
+              全問正解です！🎉
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.render(<App />, document.getElementById('root'));
+</script>
+</body>
+</html>
